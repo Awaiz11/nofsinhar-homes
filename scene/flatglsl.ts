@@ -12,8 +12,16 @@ uniform float uCut[12], uFrame, uIn, uSunUp, uOut; uniform highp sampler2DArray 
 const VERT = /* glsl */ `in vec4 aP; in vec4 aN; in vec2 aU; in vec2 aL; in vec4 aT; out vec3 vP, vN; out vec2 vU, vL; flat out float vG, vLay; out vec3 vT; flat out float vS, vE; out float vO;
 void unpack() { vP = aP.xyz * .001; float w = aP.w; vLay = floor(w / 16.); vG = w - vLay * 16.; vN = aN.xyz; float s = aN.w * 127.; vE = step(s, -1.); vS = (s + vE * 128.) / 100.; vU = aU * .001; vL = aL; vT = aT.rgb * aT.rgb * (aT.rgb * .305 + .695); vO = aT.a; }`;
 const LIT = /* glsl */ `
+/* the pool: ripples, a mosaic floor seen through them, the net of light they throw on it, and the sky on top */
+vec3 pool(vec3 v, vec3 g, vec3 S, float sh) {
+  vec2 p = vP.xy, w = vec2(sin(p.x * 4.3 + 1.7 * sin(p.y * 2.1)) + .55 * sin(p.y * 8.7 + p.x * 3.3), cos(p.y * 3.9 + 1.8 * sin(p.x * 2.7)) + .55 * cos(p.x * 8.1 - p.y * 4.1)); vec3 n = normalize(vec3(w * .03, 1.)), t = refract(-v, n, .75);
+  vec2 b = p + t.xy / max(-t.z, .3) * 1.2, m = b / .17, e = abs(fract(m) - .5); float px = length(vP - uEye) * .009, j = max(smoothstep(.44 - px, .44 + px, e.x), smoothstep(.44 - px, .44 + px, e.y)) * (1. - smoothstep(.2, .55, px)); vec3 c = mix(vec3(.34, .66, .68), vec3(.52, .80, .80), hash(floor(m)) * (1. - smoothstep(.2, .55, px))) * (1. - .20 * j);
+  vec2 q = b * 2.6; q += vec2(cos(q.y * 1.3), sin(q.x * 1.1 + 1.7)) * .8; q += vec2(cos(q.y * 1.7 + 2.), sin(q.x * 1.5 + 4.)) * .5; float ca = pow(1. - min(abs(sin(q.x) + sin(q.y)) * .85, 1.), 3.);
+  vec3 l = c * vec3(.36, .76, .80) * (g * .85 + S * max(uSun.z, 0.) * sh * (.60 + 1.15 * ca)) + vec3(.018, .175, .205) * uLamp * (.7 + .6 * ca);
+  float f = .02 + .98 * pow(1. - max(dot(n, v), 0.), 5.); vec3 r = reflect(-v, n); r.z = abs(r.z) + .01; l = mix(l, sky(normalize(r)) * mix(1., uOut, vO), min(f, .7)); return l + S * sh * pow(max(dot(normalize(vec3(w * .06, 1.)), normalize(v + uSun)), 0.), 700.) * 5.; }
 vec3 paint(vec3 g) {
   vec3 n = normalize(vN), v = normalize(uEye - vP), c = texture(tMat, vec3(vU, vLay)).rgb * vT; float sh = uSunUp > 0. ? shade(vP, n) * uSunUp : 0., nl = max(dot(n, uSun), 0.), k = mix(1., uOut, vO); g *= k; vec3 S = uSunC * mix(1., uOut * mix(.78, 1.15, uIn), vO);
+  if (vS > .985 && vO > .5) return pool(v, g, S, sh);
   vec3 l = c * (g + S * nl * sh); float f = vS * (.045 + .955 * pow(1. - max(dot(n, v), 0.), 5.)); l += f * g * .8; vec3 h = normalize(v + uSun); float a = mix(.5, .07, vS), a2 = a * a, nh = max(dot(n, h), 0.), q = nh * nh * (a2 - 1.) + 1.; l += S * sh * nl * min(a2 / (3.1416 * q * q), 40.) * (.02 + .5 * vS * pow(1. - max(dot(v, h), 0.), 5.)) * vS;
   l += vE * vT * (uLamp * 1.5 + uFill * .10); return l; }
 bool gone() { int g = int(vG + .5); if (g == 11) { float r = fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(.06711056, .00583715))) + uFrame * .618034); return r > .24; } if (g == 0) return false; return vP.z > uCut[g]; }
