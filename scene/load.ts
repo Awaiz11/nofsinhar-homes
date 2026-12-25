@@ -1,24 +1,17 @@
 import * as T from 'three';
-import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
+import { town, type Town } from './pack';
+export { pack } from './pack';
 
-type Sec = { k: string; t: 'v' | 'i'; n: number; s: number; at: number; len: number };
-export type Pack = { head: Record<string, any>; n: (k: string) => number; bytes: (k: string) => Uint8Array };
-
-/** one packed file: a short header, then point and face lists */
-export async function pack(url: string): Promise<Pack> {
-  const [res] = await Promise.all([fetch(url), MeshoptDecoder.ready]);
-  if (!res.ok || !res.body) throw new Error(url + ' ' + res.status);
-  const buf = await new Response(res.body.pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer();
-  const h = new DataView(buf).getUint32(0, true), head = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 4, h)));
-  const S: Record<string, Sec> = Object.fromEntries((head.secs as Sec[]).map((s) => [s.k, s]));
-  return {
-    head, n: (k) => S[k].n,
-    bytes(k) {
-      const s = S[k], src = new Uint8Array(buf, 4 + h + s.at, s.len), out = new Uint8Array(s.n * s.s);
-      if (s.t === 'v') MeshoptDecoder.decodeVertexBuffer(out, s.n, s.s, src); else MeshoptDecoder.decodeIndexBuffer(out, s.n, 4, src);
-      return out;
-    },
-  };
+let hand: Worker | null | undefined, asked = 0; const open = new Map<number, { url: string; ok: (t: Town) => void; no: (e: unknown) => void }>();
+/** unpack a neighbourhood in the background, or here where that is not possible */
+export function openTown(path: string): Promise<Town> {
+  const url = new URL(path, location.href).href;
+  if (hand === undefined) try {
+    hand = new Worker(new URL('./town.worker.ts', import.meta.url), { type: 'module' });
+    hand.onmessage = ({ data }) => { const w = open.get(data.id); if (!w) return; open.delete(data.id); if (data.t) w.ok(data.t); else w.no(new Error(data.bad)); };
+    hand.onerror = () => { hand = null; const l = [...open.values()]; open.clear(); for (const w of l) town(w.url).then(w.ok, w.no); };
+  } catch { hand = null; }
+  if (!hand) return town(url); return new Promise((ok, no) => { const id = ++asked; open.set(id, { url, ok, no }); hand!.postMessage({ id, url }); });
 }
 
 export async function picture(url: string): Promise<ImageBitmap> {

@@ -43,6 +43,8 @@ export class Stage {
     const p = this.canvas.parentElement; if (!p) return; const w = Math.max(2, p.clientWidth), h = Math.max(2, p.clientHeight); if (w === this.w && h === this.h) { this.touch(); return; }
     this.w = w; this.h = h; this.view?.resize(w, h); this.touch();
   }
+  /** wait for a moment in which nothing moves */
+  idle = () => new Promise<void>((ok) => { const f = () => { if (document.hidden || performance.now() - this.rest < 350) setTimeout(f, 150); else ok(); }; setTimeout(f, 90); });
   /** something changed: draw again */
   touch = () => { this.dirty = true; if (!this.raf && this.canvas.parentElement) { this.last = performance.now(); this.raf = requestAnimationFrame(this.frame); } };
   private size(k: number) { const W = Math.round(this.w * k), H = Math.round(this.h * k); if (this.canvas.width !== W || this.canvas.height !== H) { this.r.setPixelRatio(1); this.r.setSize(W, H, false); } return [W, H] as const; }

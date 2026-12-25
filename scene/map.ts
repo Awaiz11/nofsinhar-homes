@@ -1,14 +1,16 @@
 import * as T from 'three';
 import { HOUSE, SOIL, BASE, SEA, SKY, TREE, BOAT } from './mapglsl';
 import { newSky, setSky } from './light';
-import { layers, pack, texture } from './load';
+import { layers, openTown, pack, texture } from './load';
+import type { Houses } from './pack';
+import { Shade, type Caster } from './shade';
 import type { View } from './stage';
 import { maltaTime, sunAt, type Sun } from '@/lib/sun';
 
 export type Look = { x: number; y: number; z: number; dist: number; az: number; pitch: number };
 export type AreaKey = 'sliema' | 'stjulians' | 'valletta' | 'birgu' | 'mdina' | 'marsaxlokk' | 'mellieha' | 'victoria' | 'xlendi';
 export type AreaInfo = { c: [number, number]; side: number };
-const R = Math.PI / 180, HD = 2;
+const R = Math.PI / 180;
 const wrap = (a: number) => ((a + 540) % 360) - 180;
 type Model = { key: AreaKey; g: T.Group; c: [number, number]; side: number; up: number; used: number; dat: T.Texture; free: () => void };
 
@@ -16,7 +18,7 @@ export class MapView implements View {
   scene = new T.Scene(); camera = new T.PerspectiveCamera(32, 1, 10, 1e5);
   look: Look; private goal: Look; private fly: { a: Look; b: Look; t: number; d: number; S: number; r0: number; u1: number; path: (s: number) => [number, number] } | null = null; private vel = { x: 0, y: 0 };
   sun: Sun = { az: 180, el: 30 }; private want = { date: '2026-12-21', min: 720 }; private min = 720; sky = newSky(); private green = 1;
-  private sh: T.WebGLRenderTarget; private shKey = ''; private casters: { m: T.Mesh; d: T.Material }[] = []; private shScene = new T.Scene();
+  private shade: Shade; private casters: Caster[] = []; private gl?: T.WebGLRenderer; private warmed = false; private kept: { dispose(): void }[] = [];
   private models = new Map<AreaKey, Model>(); private wait = new Map<AreaKey, Promise<void>>(); active: Model | null = null; private wall?: T.Texture; private U: Record<string, T.IUniform>; private ready = false; private base?: T.Mesh; private blank = new T.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
   /** called after every picture, to put labels in place */
   onDraw: (() => void) | null = null; onArea: ((k: AreaKey | null) => void) | null = null; onSettle: (() => void) | null = null; hover = -1; home: { id: number; area: AreaKey; z0: number; z1: number; lit: number; x?: number; y?: number } | null = null; private homeK = 0;
@@ -24,10 +26,9 @@ export class MapView implements View {
 
   constructor(public tier: 0 | 1 | 2, public areas: Record<AreaKey, AreaInfo>, public dir = '/map/', private touch: () => void = () => {}) {
     this.camera.up.set(0, 0, 1); this.look = { x: 1500, y: -500, z: 0, dist: 46000, az: 20, pitch: 38 }; this.goal = { ...this.look };
-    const S = tier === 2 ? 3072 : 2048, dt = new T.DepthTexture(S, S, T.UnsignedIntType); dt.compareFunction = T.LessEqualCompare; dt.minFilter = dt.magFilter = T.LinearFilter;
-    this.sh = new T.WebGLRenderTarget(S, S, { depthTexture: dt, format: T.RedFormat, generateMipmaps: false, minFilter: T.NearestFilter, magFilter: T.NearestFilter });
+    this.shade = new Shade(tier === 2 ? 3072 : 2048, tier === 2 ? Infinity : 130000);
     const k = this.sky; this.blank.needsUpdate = true;
-    this.U = { uSun: { value: k.sun }, uSunC: { value: k.sunC }, uZen: { value: k.zen }, uHor: { value: k.hor }, uGlow: { value: k.glow }, uAmb: { value: k.amb }, uEye: { value: new T.Vector3() }, uExp: { value: 1 }, uHaze: { value: 6e4 }, uNight: { value: 0 }, uSh: { value: dt }, uShM: { value: new T.Matrix4() }, uShK: { value: new T.Vector4(1 / S, 1, 0, 0) }, uGreen: { value: 1 }, uEx: { value: 1 }, uCut: { value: new T.Vector4(0, 0, 1, 0) }, uFoc: { value: new T.Vector4(0, 0, 1, 0) }, tWave: { value: null }, tWall: { value: null }, tCut: { value: this.blank }, uT: { value: 0 }, uHome: { value: new T.Vector4(-9, 0, 0, 0) }, uHov: { value: new T.Vector2(-9, 0) }, uSee: { value: new T.Vector4() }, uFrame: { value: 0 }, uX: { value: new T.Vector3() }, uY: { value: new T.Vector3() }, uZ: { value: new T.Vector3() } };
+    this.U = { uSun: { value: k.sun }, uSunC: { value: k.sunC }, uZen: { value: k.zen }, uHor: { value: k.hor }, uGlow: { value: k.glow }, uAmb: { value: k.amb }, uEye: { value: new T.Vector3() }, uExp: { value: 1 }, uHaze: { value: 6e4 }, uNight: { value: 0 }, uSh: { value: this.shade.map }, uShM: { value: new T.Matrix4() }, uShK: { value: new T.Vector4(1 / this.shade.size, 1, 0, 0) }, uGreen: { value: 1 }, uEx: { value: 1 }, uCut: { value: new T.Vector4(0, 0, 1, 0) }, uFoc: { value: new T.Vector4(0, 0, 1, 0) }, tWave: { value: null }, tWall: { value: null }, tCut: { value: this.blank }, uT: { value: 0 }, uHome: { value: new T.Vector4(-9, 0, 0, 0) }, uHov: { value: new T.Vector2(-9, 0) }, uSee: { value: new T.Vector4() }, uFrame: { value: 0 }, uX: { value: new T.Vector3() }, uY: { value: new T.Vector3() }, uZ: { value: new T.Vector3() } };
   }
   private mat(s: { v: string; f?: string; d?: string }, u: Record<string, T.IUniform>, depth = false) {
     return new T.ShaderMaterial({ glslVersion: T.GLSL3, vertexShader: depth ? s.d! : s.v, fragmentShader: depth ? 'out vec4 o; void main() { o = vec4(1.); }' : s.f!, uniforms: { ...this.U, ...u }, side: depth ? T.DoubleSide : T.FrontSide, ...(depth ? { polygonOffset: true, polygonOffsetFactor: 1.6, polygonOffsetUnits: 3 } : {}) });
@@ -40,26 +41,26 @@ export class MapView implements View {
     const sg = new T.BufferGeometry(), N = 48, P: number[] = [], I: number[] = []; for (let j = 0; j <= N; j++) for (let i = 0; i <= N; i++) { const f = (t: number) => { const v = t * 2 - 1; return Math.sign(v) * Math.pow(Math.abs(v), 3) * 26e4 + v * 1.2e4; }; P.push(f(i / N), f(j / N), 0); if (i < N && j < N) { const a = j * (N + 1) + i; I.push(a, a + 1, a + N + 2, a, a + N + 2, a + N + 1); } } sg.setAttribute('position', new T.Float32BufferAttribute(P, 3)); sg.setIndex(I);
     const sea = new T.Mesh(sg, this.mat(SEA, u)); sea.renderOrder = 3; sea.frustumCulled = false; this.scene.add(sea);
     const k = new T.Mesh(new T.PlaneGeometry(2, 2), new T.ShaderMaterial({ glslVersion: T.GLSL3, vertexShader: SKY.v, fragmentShader: SKY.f, uniforms: this.U, depthWrite: false })); k.renderOrder = 9; k.frustumCulled = false; this.scene.add(k);
-    this.ready = true; this.shKey = ''; this.touch();
+    this.ready = true; this.touch();
   }
   private put(m: T.Mesh, d: T.Material | null, to: T.Object3D = this.scene) { m.frustumCulled = false; m.matrixAutoUpdate = false; to.add(m); if (d) this.casters.push({ m, d }); }
   private open(key: AreaKey): Promise<void> {
     const w = this.wait.get(key); if (w) return w;
     const q = (async () => {
       const s = this.tier === 0 ? '-s' : '', d = this.dir, an = this.tier === 2 ? 8 : 2; if (!this.wall) { this.wall = await layers(d + 'walls.webp', 4, 2, an); this.U.tWall.value = this.wall; }
-      const [p, col, dat] = await Promise.all([pack(d + key + '.bin'), texture(`${d}${key}${s}.webp`, { srgb: true, aniso: an }), texture(`${d}${key}-d${s}.webp`, { aniso: 2 })]);
-      const c = p.head.c as [number, number], side = p.head.side as number, up = { value: 0 }, u = { uC: { value: new T.Vector2(c[0], c[1]) }, uSide: { value: side }, tCol: { value: col }, tDat: { value: dat }, uUp: up }, g = new T.Group(); g.visible = false; const geos: T.BufferGeometry[] = [];
+      const [p, col, dat] = await Promise.all([openTown(d + key + '.bin'), texture(`${d}${key}${s}.webp`, { srgb: true, aniso: an }), texture(`${d}${key}-d${s}.webp`, { aniso: 2 })]);
+      // hand things to the graphics card one picture at a time
+      for (const t of [this.wall, col, dat]) { await frame(); this.gl?.initTexture(t); } await frame();
+      const { c, side } = p, up = { value: 0 }, u = { uC: { value: new T.Vector2(c[0], c[1]) }, uSide: { value: side }, tCol: { value: col }, tDat: { value: dat }, uUp: up }, g = new T.Group(); g.visible = false; const geos: T.BufferGeometry[] = [];
       const add = (geo: T.BufferGeometry, S: { v: string; f?: string; d?: string }, cast: boolean, order: number) => { geos.push(geo); const m = new T.Mesh(geo, this.mat(S, u)); m.renderOrder = order; this.put(m, cast ? this.mat(S, u, true) : null, g); return m; };
-      add(houses(p), HOUSE, true, 0);
-      const so = new T.BufferGeometry(), sb = p.bytes('soil').buffer, sn = p.n('soil'), si = new T.InterleavedBuffer(new Int16Array(sb), 6), s8 = new T.InterleavedBuffer(new Int8Array(sb), 12); so.setAttribute('aPos', new T.InterleavedBufferAttribute(si, 4, 0)); so.setAttribute('aN', new T.InterleavedBufferAttribute(s8, 4, 8, true)); so.setIndex(new T.BufferAttribute(new Uint32Array(p.bytes('soilI').buffer), 1)); void sn; add(so, SOIL, true, 1);
-      if (p.n('trees') > 1) { const ig = new T.InstancedBufferGeometry(), b = blob(this.tier === 1 ? 0 : 1); ig.index = b.index; ig.setAttribute('position', b.getAttribute('position')); ig.setAttribute('aI', new T.InstancedBufferAttribute(new Int16Array(p.bytes('trees').buffer), 4)); ig.instanceCount = p.n('trees'); add(ig, TREE, true, 0); }
-      if (p.n('boats') > 1) { const ig = new T.InstancedBufferGeometry(), b = boat(); ig.index = b.index; for (const k of ['position', 'normal', 'aC']) ig.setAttribute(k, b.getAttribute(k)); ig.setAttribute('aI', new T.InstancedBufferAttribute(new Int16Array(p.bytes('boats').buffer), 4)); ig.instanceCount = p.n('boats'); add(ig, BOAT, false, 0); }
+      add(houses(p.houses), HOUSE, true, 0); add(soil(p.soil, p.soilI), SOIL, true, 1);
+      if (p.nTrees > 1) add(many(blob(this.tier === 1 ? 0 : 1), p.trees, p.nTrees), TREE, true, 0); if (p.nBoats > 1) add(many(boat(), p.boats, p.nBoats), BOAT, false, 0);
       this.scene.add(g); const model: Model = { key, g, c, side, up: 0, used: performance.now(), dat, free: () => { geos.forEach((x) => x.dispose()); col.dispose(); dat.dispose(); this.scene.remove(g); this.casters = this.casters.filter((x) => x.m.parent !== g); } }; (model as any).u = up; this.models.set(key, model); this.touch();
     })(); this.wait.set(key, q); q.catch(() => this.wait.delete(key)); return q;
   }
   // ---------- time ----------
   setTime(date: string, min: number, now = false) { if (this.want.date === date && Math.abs(this.want.min - min) < 0.01 && !now) return; const jump = this.want.date !== date; this.want = { date, min }; if (now || jump) this.min = min; this.sunNow(); this.touch(); }
-  private sunNow() { this.sun = sunAt(maltaTime(this.want.date, this.min)); setSky(this.sky, this.sun); const m = +this.want.date.slice(5, 7) + +this.want.date.slice(8) / 31; this.green = 0.5 + 0.5 * Math.cos(((m - 3.0) / 12) * 2 * Math.PI); this.shKey = ''; }
+  private sunNow() { this.sun = sunAt(maltaTime(this.want.date, this.min)); setSky(this.sky, this.sun); const m = +this.want.date.slice(5, 7) + +this.want.date.slice(8) / 31; this.green = 0.5 + 0.5 * Math.cos(((m - 3.0) / 12) * 2 * Math.PI); }
   // ---------- camera ----------
   get target() { return this.goal; }
   jump(l: Partial<Look>) { this.look = { ...this.look, ...l }; this.goal = { ...this.look }; this.fly = null; this.vel = { x: 0, y: 0 }; this.touch(); }
@@ -101,8 +102,8 @@ export class MapView implements View {
     let best: AreaKey | null = null, bd = 1e9; if (L.dist < 9500) for (const k in this.areas) { const a = this.areas[k as AreaKey], d = Math.max(Math.abs(L.x - a.c[0]), Math.abs(L.y - a.c[1])) - a.side / 2; if (d < Math.min(900, L.dist * 0.3) && d < bd) { bd = d; best = k as AreaKey; } }
     const goingTo = this.fly ? this.goal : L; if (this.fly && goingTo.dist < 9500) for (const k in this.areas) { const a = this.areas[k as AreaKey]; if (Math.max(Math.abs(goingTo.x - a.c[0]), Math.abs(goingTo.y - a.c[1])) < a.side / 2) this.open(k as AreaKey); }
     if (best) this.open(best); const m = best ? this.models.get(best) ?? null : null;
-    if (m !== this.active) { if (this.active && this.active !== m) { this.active.g.visible = false; this.active.up = 0; } this.active = m; if (m) { m.g.visible = true; m.used = now; } this.shKey = ''; this.onArea?.(m ? m.key : null); this.trim(); busy = true; }
-    if (m && m.up < 1) { m.up = Math.min(1, m.up + dt / 1.15); (m as any).u.value = 1 - Math.pow(1 - m.up, 3); this.shKey = ''; busy = true; }
+    if (m !== this.active) { if (this.active && this.active !== m) { this.active.g.visible = false; this.active.up = 0; } this.active = m; if (m) { m.g.visible = true; m.used = now; } this.onArea?.(m ? m.key : null); this.trim(); busy = true; }
+    if (m && m.up < 1) { m.up = Math.min(1, m.up + dt / 1.15); (m as any).u.value = 1 - Math.pow(1 - m.up, 3); busy = true; }
     const fw = m ? this.focus : 0; if (Math.abs(fw - this.foc) > 0.004) { this.foc += (fw - this.foc) * (1 - Math.exp(-dt * 4)); busy = true; }
     const hk = this.home && m && m.key === this.home.area ? 1 : 0; if (hk !== this.homeK) { this.homeK = hk; busy = true; }
     return busy;
@@ -112,7 +113,7 @@ export class MapView implements View {
   /** how tall the ground is drawn: hills are lifted in the wide view and true close up */
   ex(d = this.look.dist) { const t = Math.min(1, Math.max(0, (d - 5200) / 15000)); return 1 + (this.exMax - 1) * t * t * (3 - 2 * t); }
   before(r: T.WebGLRenderer, w: number, h: number, i: number) {
-    const L = this.look, c = this.camera, U = this.U, ex = this.ex(), ca = Math.cos(L.az * R), sa = Math.sin(L.az * R), cp = Math.cos(L.pitch * R), sp = Math.sin(L.pitch * R), P = this.pad; c.aspect = this.frameW / this.frameH;
+    this.gl = r; const L = this.look, c = this.camera, U = this.U, ex = this.ex(), ca = Math.cos(L.az * R), sa = Math.sin(L.az * R), cp = Math.cos(L.pitch * R), sp = Math.sin(L.pitch * R), P = this.pad; c.aspect = this.frameW / this.frameH;
     const vh = Math.tan((c.fov / 2) * R), free = (this.frameH - P.t - P.b) / this.frameH, ox = (P.l - P.r) / 2 / this.frameW, oy = (P.t - P.b) / 2 / this.frameH; void free;
     c.position.set(L.x - sa * cp * L.dist, L.y - ca * cp * L.dist, L.z * ex + sp * L.dist); c.near = Math.max(4, L.dist * 0.06); c.far = L.dist < 9000 ? 9e4 : 4e5; c.lookAt(L.x, L.y, L.z * ex);
     c.updateProjectionMatrix(); c.projectionMatrix.elements[8] -= ox * 2; c.projectionMatrix.elements[9] += oy * 2; c.projectionMatrixInverse.copy(c.projectionMatrix).invert(); c.updateMatrixWorld(); this.PV.multiplyMatrices(c.projectionMatrix, c.matrixWorldInverse); this.PVI.copy(this.PV).invert();
@@ -127,11 +128,22 @@ export class MapView implements View {
     const L = this.look, m = this.active, ex = this.ex(); let cx = L.x, cy = L.y, rad: number, hz: number;
     if (m && L.dist < 9500) { const full = m.side * 0.72; rad = Math.min(full, Math.max(210, L.dist * 0.62)); hz = 130; const q = rad >= full * 0.98; if (q) { cx = m.c[0]; cy = m.c[1]; } else { const g = rad * 0.16; cx = Math.round(cx / g) * g; cy = Math.round(cy / g) * g; rad *= 1.16; } const step = Math.pow(1.22, Math.ceil(Math.log(rad) / Math.log(1.22))); rad = Math.min(step, full * 1.02); }
     else { rad = L.dist > 26000 ? 25500 : Math.pow(1.3, Math.ceil(Math.log(L.dist * 0.85) / Math.log(1.3))); hz = 260 * ex; if (L.dist > 26000) { cx = -1368; cy = -680; } else { const g = rad * 0.2; cx = Math.round(cx / g) * g; cy = Math.round(cy / g) * g; } }
-    const key = [cx | 0, cy | 0, rad | 0, S.x.toFixed(4), S.y.toFixed(4), S.z.toFixed(4), ex.toFixed(2), m ? m.key + m.up.toFixed(3) : '-', this.ready].join(); if (key === this.shKey) return; this.shKey = key;
-    const u = new T.Vector3(-S.y, S.x, 0).normalize(), v = new T.Vector3().crossVectors(S, u), ry = rad * Math.abs(S.z) + hz * Math.hypot(S.x, S.y), C = new T.Vector3(cx, cy, hz * 0.3), rz = rad * 1.5 + 4000, M = U.uShM.value as T.Matrix4;
-    M.set(u.x / rad, u.y / rad, u.z / rad, -u.dot(C) / rad, v.x / ry, v.y / ry, v.z / ry, -v.dot(C) / ry, -S.x / rz, -S.y / rz, -S.z / rz, S.dot(C) / rz, 0, 0, 0, 1); K.y = (rad * 2 / this.sh.width) * 1.25;
-    const list = this.casters.filter((x) => (x.m === this.base ? !m || L.dist > 5000 || true : x.m.parent!.visible)), was = list.map((x) => { const p = x.m.parent!, mt = x.m.material; x.m.material = x.d; return [x.m, p, mt] as const; }); this.shScene.children = list.map((x) => x.m) as any;
-    const sm = this.scene.matrixWorldAutoUpdate; r.setRenderTarget(this.sh); r.clear(); r.render(this.shScene, this.camera); r.setRenderTarget(null); this.shScene.children = []; was.forEach(([x, p, mt]) => { x.material = mt; x.parent = p; }); void sm; void fine;
+    const key = [cx | 0, cy | 0, rad | 0, S.x.toFixed(4), S.y.toFixed(4), S.z.toFixed(4), ex.toFixed(2), m ? m.key + m.up.toFixed(3) : '-', this.ready].join(), D = this.shade; const first = !D.key;
+    if (key === D.key && (fine || !D.running)) { D.drop(); return; }
+    if (!D.running || fine || first) {
+      const u = new T.Vector3(-S.y, S.x, 0).normalize(), v = new T.Vector3().crossVectors(S, u), ry = rad * Math.abs(S.z) + hz * Math.hypot(S.x, S.y), C = new T.Vector3(cx, cy, hz * 0.3), rz = rad * 1.5 + 4000;
+      M4.set(u.x / rad, u.y / rad, u.z / rad, -u.dot(C) / rad, v.x / ry, v.y / ry, v.z / ry, -v.dot(C) / ry, -S.x / rz, -S.y / rz, -S.z / rz, S.dot(C) / rz, 0, 0, 0, 1);
+      D.begin(r, key, M4, (rad * 2 / D.size) * 1.25, this.casters.filter((x) => x.m === this.base || x.m.parent!.visible));
+    }
+    if (D.step(r, this.camera, U.uShM as T.IUniform<T.Matrix4>, fine || first)) { U.uSh.value = D.map; K.y = D.wide; }
+  }
+  /** make the shaders and textures of a neighbourhood ready while nothing moves, so that the first flight does not stumble */
+  async warm(r: T.WebGLRenderer, idle: () => Promise<void>) {
+    if (this.warmed) return; this.warmed = true; if (!this.wall) { const w = await layers(this.dir + 'walls.webp', 4, 2, this.tier === 2 ? 8 : 2); if (!this.wall) { this.wall = w; this.U.tWall.value = w; } else w.dispose(); } await idle(); r.initTexture(this.wall);
+    const u = { uC: { value: new T.Vector2() }, uSide: { value: 1 }, tCol: { value: this.blank }, tDat: { value: this.blank }, uUp: { value: 1 } }, n = 4, s = new T.Scene(), ms: T.Mesh[] = [];
+    const G = [houses({ pos: new Int16Array(n * 4), nor: new Int8Array(n * 4), uv: new Int16Array(n * 2), col: new Uint8Array(n * 4), ix: new Uint32Array(6) }), soil(new ArrayBuffer(n * 12), new ArrayBuffer(24)), many(blob(0), new ArrayBuffer(16), 1), many(boat(), new ArrayBuffer(16), 1)];
+    [HOUSE, SOIL, TREE, BOAT].forEach((S, i) => { for (const d of i < 3 ? [false, true] : [false]) { const m = new T.Mesh(G[i], this.mat(S, u, d)); m.frustumCulled = false; ms.push(m); s.add(m); this.kept.push(m.material as T.Material); } });
+    await r.compileAsync(s, this.camera); const t = new T.WebGLRenderTarget(8, 8); for (const m of ms) { await idle(); s.children = [m]; r.setRenderTarget(t); r.render(s, this.camera); r.setRenderTarget(null); } G.forEach((g) => g.dispose()); t.dispose();
   }
   after() { this.onDraw?.(); }
   private q = new T.Vector3(); private PV = new T.Matrix4(); private PVI = new T.Matrix4();
@@ -141,19 +153,11 @@ export class MapView implements View {
   ground(px: number, py: number, z = this.look.z): [number, number] | null { const q = this.q.set((px / this.frameW) * 2 - 1, 1 - (py / this.frameH) * 2, 0.5).applyMatrix4(this.PVI).sub(this.camera.position).normalize(); if (q.z > -0.02) return null; const t = (z * this.ex() - this.camera.position.z) / q.z; return [this.camera.position.x + q.x * t, this.camera.position.y + q.y * t]; }
 }
 
-/** every wall is stored as one short record; here it gets its four corners back */
-function houses(p: Awaited<ReturnType<typeof pack>>): T.BufferGeometry {
-  const W = p.bytes('walls'), E = p.bytes('ent'), M = p.bytes('misc'), MI = new Uint32Array(p.bytes('miscI').buffer), nw = p.n('walls'), nm = p.n('misc'), n = nw * 4 + nm, w = new Int16Array(W.buffer), wu = new Uint16Array(W.buffer), e = new Int16Array(E.buffer), eu = new Uint16Array(E.buffer), m = new Int16Array(M.buffer), m8 = new Int8Array(M.buffer);
-  const pos = new Int16Array(n * 4), nor = new Int8Array(n * 4), uv = new Int16Array(n * 2), col = new Uint8Array(n * 4), ix = new Uint32Array(nw * 6 + MI.length); let k = 0;
-  for (let i = 0; i < nw; i++) {
-    const o = i * 8, ax = w[o], ay = w[o + 1], bx = w[o + 2], by = w[o + 3], lo = w[o + 4], hi = w[o + 5], en = wu[o + 6], bay = W[i * 16 + 14], own = eu[en * 4], vb = e[en * 4 + 1], q = en * 8 + 4, dx = (bx - ax) * 0.05, dy = (by - ay) * 0.05, L = Math.hypot(dx, dy) || 1, nx = Math.round((dy / L) * 127), ny = Math.round((-dx / L) * 127), blind = L <= 1.9, st = blind ? 7 : E[q + 3], us = bay * 3.2, ue = us + (blind ? L : Math.max(1, Math.round(L / 3.2)) * 3.2);
-    for (let j = 0; j < 4; j++) { const v = i * 4 + j, r = j === 1 || j === 2, t = j > 1, z = t ? hi : lo; pos[v * 4] = r ? bx : ax; pos[v * 4 + 1] = r ? by : ay; pos[v * 4 + 2] = z; pos[v * 4 + 3] = own; nor[v * 4] = nx; nor[v * 4 + 1] = ny; nor[v * 4 + 3] = st; uv[v * 2] = (r ? ue : us) * 100; uv[v * 2 + 1] = (z - vb) * 5; col[v * 4] = E[q]; col[v * 4 + 1] = E[q + 1]; col[v * 4 + 2] = E[q + 2]; col[v * 4 + 3] = 255; }
-    const a = i * 4; ix[k++] = a; ix[k++] = a + 1; ix[k++] = a + 2; ix[k++] = a; ix[k++] = a + 2; ix[k++] = a + 3;
-  }
-  const b = nw * 4; for (let i = 0; i < nm; i++) { const v = b + i; for (let j = 0; j < 4; j++) { pos[v * 4 + j] = m[i * 8 + j]; nor[v * 4 + j] = m8[i * 16 + 8 + j]; col[v * 4 + j] = M[i * 16 + 12 + j]; } }
-  for (let i = 0; i < MI.length; i++) ix[k++] = MI[i] + b;
-  const g = new T.BufferGeometry(); g.setAttribute('aPos', new T.BufferAttribute(pos, 4)); g.setAttribute('aN', new T.BufferAttribute(nor, 4, true)); g.setAttribute('aUv', new T.BufferAttribute(uv, 2)); g.setAttribute('aT', new T.BufferAttribute(col, 4, true)); g.setIndex(new T.BufferAttribute(ix, 1)); void HD; return g;
-}
+const M4 = new T.Matrix4(), frame = () => new Promise<void>((ok) => requestAnimationFrame(() => ok()));
+function houses(h: Houses): T.BufferGeometry { const g = new T.BufferGeometry(); g.setAttribute('aPos', new T.BufferAttribute(h.pos, 4)); g.setAttribute('aN', new T.BufferAttribute(h.nor, 4, true)); g.setAttribute('aUv', new T.BufferAttribute(h.uv, 2)); g.setAttribute('aT', new T.BufferAttribute(h.col, 4, true)); g.setIndex(new T.BufferAttribute(h.ix, 1)); return g; }
+function soil(v: ArrayBuffer, i: ArrayBuffer): T.BufferGeometry { const g = new T.BufferGeometry(); g.setAttribute('aPos', new T.InterleavedBufferAttribute(new T.InterleavedBuffer(new Int16Array(v), 6), 4, 0)); g.setAttribute('aN', new T.InterleavedBufferAttribute(new T.InterleavedBuffer(new Int8Array(v), 12), 4, 8, true)); g.setIndex(new T.BufferAttribute(new Uint32Array(i), 1)); return g; }
+/** one small model, set down in many places */
+function many(b: T.BufferGeometry, at: ArrayBuffer, n: number): T.InstancedBufferGeometry { const g = new T.InstancedBufferGeometry(); g.index = b.index; for (const k of Object.keys(b.attributes)) g.setAttribute(k, b.getAttribute(k)); g.setAttribute('aI', new T.InstancedBufferAttribute(new Int16Array(at), 4)); g.instanceCount = n; return g; }
 function blob(d: number) {
   const g = new T.IcosahedronGeometry(1, d), p = g.getAttribute('position'), m = new Map<string, number>(), P: number[] = [], I: number[] = [];
   for (let i = 0; i < p.count; i++) { const x = p.getX(i), y = p.getY(i), z = p.getZ(i), k = [x, y, z].map((v) => v.toFixed(3)).join(); let j = m.get(k); if (j === undefined) { j = P.length / 3; m.set(k, j); const s = 1 + 0.16 * Math.sin(x * 5 + y * 7 + z * 3); P.push(x * s, y * s, z * s); } I.push(j); }
