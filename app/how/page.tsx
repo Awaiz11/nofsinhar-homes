@@ -1,0 +1,17 @@
+import type { Metadata } from 'next';
+import Link from 'next/link';
+import { HOMES } from '@/lib/homes';
+export const metadata: Metadata = { title: 'How it works', description: 'Where the streets, the light and the hours of sun come from, and what is invented.' };
+export default function Page() {
+  const pic = (src: string, alt: string, w: number, h: number) => <figure><img src={src} alt={alt} width={w} height={h} loading="lazy" decoding="async" /></figure>;
+  return (<article className="wrap tell" style={{ paddingTop: 44 }}>
+    <header><h1 style={{ fontSize: 'clamp(38px,5vw,68px)' }}>How the sun gets into the listing</h1>
+      <p className="lede" style={{ marginTop: 18 }}>South-facing is a promise that a tall house across the road can break. So for every home here we worked out what each window can really see of the sky.</p></header>
+    <section><div><h2>The street</h2><p>Coast, roads, parks and the outlines of houses come from OpenStreetMap, and the hills from the Copernicus elevation model. Nine places are built house by house. Where the open map has gaps we filled the block with houses of the usual size, and where it gives no height we estimated one from the number of floors that is common there.</p></div>{pic('/stills/how-street.webp', 'Valletta from the air, with its streets, bastions and harbours', 1200, 800)}</section>
+    <section><div><h2>The rooms</h2><p>There are eight plans, from a studio to a farmhouse, drawn in true size with their walls, windows, frames and balconies. Each of the {HOMES.length} homes stands in a house on that map, on a set floor, facing a set way.</p></div>{pic('/stills/how-rooms.webp', 'A two-bedroom flat seen from above without its ceiling, on a compass, with the path of the sun around it', 1200, 800)}</section>
+    <section><div><h2>The light</h2><p>From every window we traced the sky in 2,520 directions and noted which ones are free. The sun’s position over Malta is computed for the minute, and the two together give the hours in the yellow bars. A room counts as sunny when at least a quarter of a square metre of sun comes in, about the size of a cushion.</p><p>The soft light in the 3D rooms was traced for sixteen moments of three days, with light bouncing off floors and walls and off the houses opposite.</p></div>{pic('/stills/how-light.webp', 'A living room with low winter sun across the floor', 1200, 800)}</section>
+    <section><div><h2>What it leaves out</h2><ul><li>Clouds. Malta has few, but it has some.</li><li>Trees, awnings, washing lines and anything built after the map was drawn, on 13 December 2026.</li><li>Exact heights of houses, which are estimates in most streets.</li></ul></div>
+      <div><h2>What is invented</h2><p>The homes, their names, their prices and the houses they stand in. This site is a design concept, so none of them can be rented or bought. Bookings go to a <Link className="link" href="/agent">demo desk</Link> that only you can see, and are deleted after a day.</p></div></section>
+    <section><div><h2>Credits</h2><p>Map data © <a className="link" href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>, Open Database Licence 1.0. Elevation: Copernicus DEM GLO-30, © DLR e.V. 2010–2014 and © Airbus Defence and Space GmbH 2014–2018, provided under the Copernicus DEM licence, cropped and reprojected. Typeface: Familjen Grotesk by Familjen STHLM, SIL Open Font Licence.</p></div></section>
+  </article>);
+}
